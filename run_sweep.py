@@ -13,10 +13,10 @@ residual.
 
 Usage:
     python run_sweep.py --data mydata.csv --target y
-    python run_sweep.py --data beam_v1_Deep.xlsx --target Vu \
+    python run_sweep.py --data synthetic_beam_shear.xlsx --target Vu \
         --physics "0.17*sqrt(fc)*bw*d/1000" \
         --seeds 10,28,50 --ptrains 0.05,0.15,0.5 --generations 750
-    python run_sweep.py --out results/smoketest.csv --data beam_v1_Deep.xlsx --target Vu \
+    python run_sweep.py --out results/smoketest.csv --data synthetic_beam_shear.xlsx --target Vu \
         --seeds 10 --ptrains 0.15 --generations 60 --pop-size 60
 """
 import argparse
@@ -101,7 +101,7 @@ def sweep(
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", default="beam_v1_Deep.xlsx", help="path to source dataset (.csv or .xlsx)")
+    ap.add_argument("--data", default="synthetic_beam_shear.xlsx", help="path to source dataset (.csv or .xlsx)")
     ap.add_argument("--target", default=None, help="target column name (default: last column)")
     ap.add_argument("--features", type=parse_str_list, default=None,
                      help="comma-separated feature column names (default: every column except --target)")
