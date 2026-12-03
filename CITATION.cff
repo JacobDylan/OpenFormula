@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use OpenFormula in your work, please cite it as below."
+type: software
+title: "OpenFormula"
+abstract: >-
+  A physics-informed symbolic regression tool. Starting from a known
+  engineering equation, OpenFormula uses gene expression programming to
+  discover readable correction terms for what the equation misses, and
+  tests how stable those terms are across random seeds and amounts of
+  training data.
+authors:
+  - family-names: Murphy
+    given-names: Jacob D.
+    orcid: "https://orcid.org/0009-0009-5500-1100"
+version: 1.2.0
+date-released: 2026-11-28
+doi: 10.17603/ds2-5qmh-2f34
+identifiers:
+  - type: doi
+    value: 10.17603/ds2-5qmh-2f34
+    description: "DesignSafe-CI Data Depot publication (PRJ-6562)"
+repository-code: "https://github.com/JacobDylan/OpenFormula"
+url: "https://doi.org/10.17603/ds2-5qmh-2f34"
+license: BSD-3-Clause
+keywords:
+  - symbolic regression
+  - gene expression programming
+  - physics-informed machine learning
+  - structural engineering
+  - equation discovery
+  - interpretable machine learning
