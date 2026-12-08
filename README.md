@@ -246,7 +246,7 @@ needs. Pick one from the dropdown, edit it, or clear it back to
 If you use OpenFormula in your work, please cite it (GitHub's **Cite this
 repository** button, generated from `CITATION.cff`, gives APA and BibTeX):
 
-> Murphy, J.D. (2026). OpenFormula (Version 1.2.0) [Software]. DesignSafe-CI
+> Murphy, J.D. (2026). OpenFormula (Version 1.3.0) [Software]. DesignSafe-CI
 > Data Depot, PRJ-6562. https://doi.org/10.17603/ds2-5qmh-2f34
 
 ## Caveats
