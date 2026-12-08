@@ -198,7 +198,7 @@ def validate_formula(formula, feature_names):
             )
         if isinstance(node, ast.Name) and node.id not in allowed_names and node.id not in SAFE_FUNCS:
             raise FormulaError(
-                f"Unknown name '{node.id}': must be one of the feature columns "
+                f"Unknown name '{node.id}': must be one of the available columns "
                 f"({', '.join(feature_names)}) or a function in {sorted(SAFE_FUNCS)}"
             )
         if isinstance(node, ast.Call):
@@ -208,6 +208,22 @@ def validate_formula(formula, feature_names):
                 )
 
     return compile(tree, "<physics_formula>", "eval")
+
+
+def physics_only_columns(formula, feature_names, other_columns):
+    """The columns in `other_columns` that `formula` references but that are
+    not in `feature_names`, in `other_columns` order. These are used to
+    compute physics(X) but are never offered to GEP as terminals, so no
+    learned term can contain them. Returns [] for a blank formula; raises
+    FormulaError if the formula can't be parsed."""
+    if formula is None or not str(formula).strip():
+        return []
+    try:
+        tree = ast.parse(formula, mode="eval")
+    except SyntaxError as e:
+        raise FormulaError(f"Invalid syntax: {e}")
+    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    return [c for c in other_columns if c in used and c not in feature_names and c not in SAFE_FUNCS]
 
 
 def make_physics_fn(formula, feature_names):
@@ -537,6 +553,7 @@ def run_single(
     rnc_array_length=10,
     val_frac_of_pool=0.15,
     group_col=None,
+    physics_only=None,
     verbose=False,
 ):
     """Run one GEP evolution for a given seed & training-data-availability
@@ -550,15 +567,25 @@ def run_single(
     whole loaded dataset, every other study is validation, `val_frac_of_pool`
     is ignored, and there is no test set (test metrics are NaN).
 
+    `physics_only` lists extra columns of `df` that `physics_formula` may
+    reference but GEP may not: they are not terminals, so learned terms can
+    only contain `feature_names`.
+
     Returns a list of result dicts, one per Hall-of-Fame individual
     (rank 1 = best)."""
+    feature_names = list(feature_names)
+    # GEP's features come first, so slicing off the first n_gep columns below
+    # gives exactly the columns GEP is allowed to see.
+    all_names = feature_names + [c for c in (physics_only or []) if c not in feature_names]
+    n_gep = len(feature_names)
+
     if group_col is not None:
         split = split_data_by_study(
-            df, feature_names, target_name, group_col, ptrain=ptrain, seed=seed,
+            df, all_names, target_name, group_col, ptrain=ptrain, seed=seed,
         )
     else:
         split = split_data(
-            df, feature_names, target_name, ptrain=ptrain, seed=seed,
+            df, all_names, target_name, ptrain=ptrain, seed=seed,
             val_frac_of_pool=val_frac_of_pool,
         )
     has_test = len(split["y_test"]) > 0
@@ -568,7 +595,7 @@ def run_single(
     random.seed(seed)
     np.random.seed(seed)
 
-    physics_fn = make_physics_fn(physics_formula, feature_names)
+    physics_fn = make_physics_fn(physics_formula, all_names)
     phys_train = physics_fn(split["X_train"])
     phys_val = physics_fn(split["X_val"])
     phys_test = physics_fn(split["X_test"])
@@ -587,9 +614,9 @@ def run_single(
         phys_test, n_te = clip_physics_for_mult(phys_test, eps)
         n_physics_clipped = n_tr + n_va + n_te
 
-    X_train_cols = _cols(split["X_train"])
-    X_val_cols = _cols(split["X_val"])
-    X_test_cols = _cols(split["X_test"])
+    X_train_cols = _cols(split["X_train"][:, :n_gep])
+    X_val_cols = _cols(split["X_val"][:, :n_gep])
+    X_test_cols = _cols(split["X_test"][:, :n_gep])
     y_train, y_val, y_test = split["y_train"], split["y_val"], split["y_test"]
 
     # --- primitive set (add, sub, mul, protected_div + RNC terminal) ---

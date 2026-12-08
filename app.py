@@ -29,7 +29,8 @@ from sklearn.model_selection import train_test_split
 
 from gep_core import (
     FormulaError, clip_physics_for_mult, combine_physics, load_dataset, make_physics_fn,
-    best_in_run_mask, physics_clip_eps, sanitize_feature_names, study_split_indices, validate_formula,
+    best_in_run_mask, physics_clip_eps, physics_only_columns, sanitize_feature_names, sanitize_identifier,
+    study_split_indices, validate_formula,
 )
 from parse_terms import (
     describe_term, parse_expressions, parse_results_df, presence_stats, term_expr_string,
@@ -612,14 +613,15 @@ def _prettify_ascii_expr(s):
 def _build_report_html(physics_formula, known_formula_name, combo_formula, custom_equation,
                         phys_stats, fit_stats, plot_b64, top_terms_info, term_plots_info,
                         data_table, target_name, dataset_label, feature_names, hyperparams,
-                        presence=None, gate_label="R² gate", final_equations=None, test_eval=None):
+                        presence=None, gate_label="R² gate", final_equations=None, test_eval=None,
+                        physics_only=None):
     """Assemble the full downloadable HTML report string: a title/timestamp
     header (with the dataset name and feature space), the physics formula
     (with its known-formula name if one was picked), the original unfitted
     physics+top-terms equation, the fitted/custom equation, a physics-vs-
     fitted stats comparison table, the embedded true-vs-predicted comparison
     plot, a top-terms frequency table, one plot + full data table per
-    individual top term on its own (physics + just that one term, not
+    individual top term on its own (physics with just that one term, not
     combined with the others), the full actual/predicted data table for
     the combined fitted equation, and -- last -- the hyperparameters used
     for the search (both the ones exposed in the sidebar and the fixed,
@@ -753,14 +755,14 @@ def _build_report_html(physics_formula, known_formula_name, combo_formula, custo
 
     term_sections_html = "".join(
         f"""
-  <h3>Physics + {t['term']}</h3>
+  <h3>{t['label']}</h3>
   <p><em>{t['description']}</em></p>
   <table>
     <tr><th>R²</th><th>RMSE</th><th>MAE</th><th>% conservative (pred ≤ actual)</th><th>Mean error (pred − actual)</th></tr>
     <tr><td>{t['stats']['R2']:.4f}</td><td>{t['stats']['RMSE']:.4g}</td><td>{t['stats']['MAE']:.4g}</td>
         <td>{t['stats']['pct_conservative']:.1f}</td><td>{t['stats']['mean_error']:.4g}</td></tr>
   </table>
-  <img src="data:image/png;base64,{t['plot_b64']}" alt="Physics + {t['term']} true vs predicted plot">
+  <img src="data:image/png;base64,{t['plot_b64']}" alt="{t['label']} true vs predicted plot">
   <div class="data-table-wrap">
     {t['data_table_html']}
   </div>
@@ -778,6 +780,11 @@ def _build_report_html(physics_formula, known_formula_name, combo_formula, custo
         if known_formula_name else ""
     )
     feature_list_html = ", ".join(f"<code>{f}</code>" for f in (feature_names or []))
+    physics_only_html = (
+        '<div class="timestamp">Used only in the physics formula, not available to learned terms: '
+        + ", ".join(f"<code>{f}</code>" for f in physics_only) + "</div>"
+        if physics_only else ""
+    )
 
     def _fmt_list(xs, fmt="{}"):
         return ", ".join(fmt.format(x) for x in xs) if xs else "(none)"
@@ -895,6 +902,7 @@ def _build_report_html(physics_formula, known_formula_name, combo_formula, custo
   <h1>GEP Feature Discovery Report</h1>
   <div class="timestamp">Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} &middot; dataset: <code>{dataset_label}</code> &middot; target: <code>{target_name}</code></div>
   <div class="timestamp">Feature space ({len(feature_names or [])}): {feature_list_html}</div>
+  {physics_only_html}
 
   <h2>Formulas</h2>
   <div class="equation-box"><strong style="font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; font-style: normal; font-size: 0.85rem; display:block; margin-bottom:0.3rem;">Physics formula</strong>{physics_name_html}<span class="eqn">{physics_html}</span></div>
@@ -927,7 +935,7 @@ def _build_report_html(physics_formula, known_formula_name, combo_formula, custo
   <h2>Final equations (every recorded solution)</h2>
   {final_eq_html}
 
-  <h2>Individual feature/term performance (physics + one term at a time)</h2>
+  <h2>Individual feature/term performance (physics with one term at a time)</h2>
   <p>Each top term shown on its own, combined only with the physics baseline (not with the other terms) -- so its individual contribution can be judged in isolation, separate from the combined fitted equation above.</p>
   {term_sections_html}
 
@@ -1148,6 +1156,8 @@ with st.sidebar:
         feature_candidates = [c for c in numeric_cols if c != target_name]
         feature_names_raw = st.multiselect(
             "Feature variables", feature_candidates, default=feature_candidates,
+            help="The columns GEP may use in the terms it learns. A column you remove here can still "
+                 "be used in the physics formula (step 3); it just can't appear in any learned term.",
         )
     if not feature_names_raw:
         st.error("Select at least one feature column.")
@@ -1205,6 +1215,11 @@ with st.sidebar:
 
 
     name_map = sanitize_feature_names(feature_names_raw)
+    # Columns not selected as features also get safe names, so the physics
+    # formula can still reference them without GEP ever seeing them.
+    _used_names = set(name_map.values()) | {target_name} | id_cols
+    other_cols_raw = [c for c in feature_candidates if c not in name_map]
+    name_map.update({c: sanitize_identifier(c, _used_names) for c in other_cols_raw})
     renamed = {k: v for k, v in name_map.items() if k != v}
     if renamed:
         st.caption(
@@ -1216,6 +1231,7 @@ with st.sidebar:
             hide_index=True, width="content",
         )
     feature_names = [name_map[c] for c in feature_names_raw]
+    other_names = [name_map[c] for c in other_cols_raw]
     df = df_raw.rename(columns=name_map)
 
 
@@ -1230,6 +1246,11 @@ with st.sidebar:
         "GEP fit the target directly. Allowed operators: +, -, *, /, **, and sqrt/log/log10/log2/exp/abs/"
         "min/max/sin/cos/tan/power/pi, referencing the feature names above."
     )
+    if other_names:
+        st.caption(
+            "Columns you left out of the features can be used here too, without ever appearing in a "
+            "learned term: " + ", ".join(f"`{c}`" for c in other_names)
+        )
     # A small built-in library of known formulas that can be used to pre-fill
     # the physics-formula box below: official ACI 318 design-code equations,
     # plus a couple of classical concrete mix-design strength laws (Bolomey,
@@ -1575,11 +1596,21 @@ with st.sidebar:
     )
     combine_mode = "mult" if combine_mode_label.startswith("Multiplicative") else "add"
 
+    physics_only = []  # columns the formula uses that GEP doesn't get
     if physics_formula:
         try:
-            validate_formula(physics_formula, feature_names)
-            phys_fn = make_physics_fn(physics_formula, feature_names)
-            phys_vals = phys_fn(df[feature_names].to_numpy(dtype=float))
+            validate_formula(physics_formula, feature_names + other_names)
+            physics_only = physics_only_columns(physics_formula, feature_names, other_names)
+            _missing = [c for c in physics_only if df[c].isna().any()]
+            if _missing:
+                st.error(
+                    "The physics formula uses column(s) with missing values: "
+                    + ", ".join(f"`{c}` ({int(df[c].isna().sum())} row(s))" for c in _missing)
+                    + ". Fill in or remove those rows first."
+                )
+                st.stop()
+            phys_fn = make_physics_fn(physics_formula, feature_names + physics_only)
+            phys_vals = phys_fn(df[feature_names + physics_only].to_numpy(dtype=float))
             y_vals = df[target_name].to_numpy(dtype=float)
             c1, c2, c3 = st.columns(3)
             c1.metric("physics(X) mean", f"{phys_vals.mean():.3g}")
@@ -1601,6 +1632,11 @@ with st.sidebar:
                 resid = y_vals - phys_vals
                 c3.metric("residual (target - physics) mean", f"{resid.mean():.3g}")
                 st.success("Formula parsed OK — GEP will fit the residual shown above.")
+            if physics_only:
+                st.info(
+                    "Used only in the physics formula, never in learned terms: "
+                    + ", ".join(f"`{c}`" for c in physics_only)
+                )
         except FormulaError as e:
             st.error(f"Formula error: {e}")
             st.stop()
@@ -1797,7 +1833,7 @@ with st.sidebar:
                 generations=int(generations), pop_size=int(pop_size),
                 head_length=int(head_length), n_genes=int(n_genes), tournsize=int(tournsize),
                 champs=int(champs), n_elites=int(n_elites), val_frac_of_pool=float(val_frac),
-                group_col=study_col, verbose=False,
+                group_col=study_col, physics_only=physics_only, verbose=False,
             ):
                 all_records.extend(prog["records"])
                 done, total = prog["done"], prog["total"]
@@ -1839,7 +1875,8 @@ with st.sidebar:
         st.session_state["results_dataset_label"] = dataset_label
         st.session_state["results_feature_names"] = list(feature_names)
         st.session_state["results_target_name"] = target_name
-        st.session_state["results_data"] = df[feature_names + [target_name]].copy()
+        st.session_state["results_physics_only"] = list(physics_only)
+        st.session_state["results_data"] = df[feature_names + physics_only + [target_name]].copy()
         # Study ID per row (aligned with results_data), so the Equation
         # building fit can hold out whole studies too. None = random-row mode.
         st.session_state["results_groups"] = df[study_col].to_numpy() if study_mode else None
@@ -2061,6 +2098,10 @@ if "results_df" in st.session_state:
     tab_results, tab_equation = st.tabs(["Results", "Equation building"])
 
     plot_feature_names = st.session_state.get("results_feature_names")
+    # Features plus any physics-only columns: what the physics formula (and so
+    # any full equation) needs. Learned terms only ever use plot_feature_names.
+    plot_physics_only = st.session_state.get("results_physics_only") or []
+    plot_all_names = list(plot_feature_names or []) + plot_physics_only
     plot_target_name = st.session_state.get("results_target_name")
     plot_data = st.session_state.get("results_data")
 
@@ -2280,8 +2321,8 @@ if "results_df" in st.session_state:
             else:
                 term_sigs = report["term_sigs"]
                 y_actual = plot_data[plot_target_name].to_numpy(dtype=float)
-                phys_fn_whole = make_physics_fn(used_physics_formula, plot_feature_names)
-                phys_vals_whole = phys_fn_whole(plot_data[plot_feature_names].to_numpy(dtype=float))
+                phys_fn_whole = make_physics_fn(used_physics_formula, plot_all_names)
+                phys_vals_whole = phys_fn_whole(plot_data[plot_all_names].to_numpy(dtype=float))
                 n_phys_clipped_whole = 0
                 if used_combine_mode == "mult":
                     _eps_whole = physics_clip_eps(y_actual)
@@ -2650,18 +2691,18 @@ if "results_df" in st.session_state:
                         "recommended applicable range below are based on this split."
                     )
 
-                    feat_df = plot_data[plot_feature_names]
+                    feat_df = plot_data[plot_all_names]
                     inlier_mask = ~pred_outlier_mask
 
                     # One combined figure with a small overlaid histogram per
                     # feature (outlier rows vs. the rest), rather than one
                     # st.pyplot call per feature, to keep this compact.
-                    n_feat = len(plot_feature_names)
+                    n_feat = len(plot_all_names)
                     ncols = min(4, n_feat)
                     nrows = -(-n_feat // ncols)  # ceil
                     fig, axes = plt.subplots(nrows, ncols, figsize=(2.6 * ncols, 2.2 * nrows), squeeze=False)
                     axes = axes.flatten()
-                    for ax, feat in zip(axes, plot_feature_names):
+                    for ax, feat in zip(axes, plot_all_names):
                         vals_in = feat_df.loc[inlier_mask, feat].to_numpy(dtype=float)
                         vals_out = feat_df.loc[pred_outlier_mask, feat].to_numpy(dtype=float)
                         ax.hist(vals_in, bins=15, color="tab:blue", alpha=0.6, label="normal")
@@ -2693,7 +2734,7 @@ if "results_df" in st.session_state:
                     residual = prediction - y_actual
                     fig2, axes2 = plt.subplots(nrows, ncols, figsize=(2.6 * ncols, 2.2 * nrows), squeeze=False)
                     axes2 = axes2.flatten()
-                    for ax, feat in zip(axes2, plot_feature_names):
+                    for ax, feat in zip(axes2, plot_all_names):
                         x_in = feat_df.loc[inlier_mask, feat].to_numpy(dtype=float)
                         x_out = feat_df.loc[pred_outlier_mask, feat].to_numpy(dtype=float)
                         r_in = residual[inlier_mask]
@@ -2717,7 +2758,7 @@ if "results_df" in st.session_state:
                     # feature's full dataset range and how many outlier rows
                     # fall outside that well-predicted range.
                     range_rows = []
-                    for feat in plot_feature_names:
+                    for feat in plot_all_names:
                         full_vals = feat_df[feat].to_numpy(dtype=float)
                         in_vals = feat_df.loc[inlier_mask, feat].to_numpy(dtype=float)
                         out_vals = feat_df.loc[pred_outlier_mask, feat].to_numpy(dtype=float)
@@ -3437,7 +3478,7 @@ if "results_df" in st.session_state:
                             _t_raw = _load_dataset_bytes(test_upload.getvalue(), test_upload.name)
                             test_df, _t_dropped = _prepare_external_test(
                                 _t_raw, st.session_state.get("results_prep"),
-                                plot_feature_names, plot_target_name,
+                                plot_all_names, plot_target_name,
                             )
                             if len(test_df) < 2:
                                 st.error("The test set needs at least 2 complete rows.")
@@ -3459,13 +3500,18 @@ if "results_df" in st.session_state:
                         phys_stats = _regression_stats(y_actual, phys_vals_whole)
                         fit_stats = _regression_stats(y_actual, custom_pred)
 
+                        # Each top term on its own is combined with physics the
+                        # same way the search did it (additive/multiplicative).
+                        def _single_term_label(term):
+                            return f"Physics × (1 + {term})" if used_combine_mode == "mult" else f"Physics + {term}"
+
                         report_final_eqs = final_equations_df
                         test_eval = None
                         if test_df is not None:
-                            X_t = test_df[plot_feature_names].to_numpy(dtype=float)
+                            X_t = test_df[plot_all_names].to_numpy(dtype=float)
                             y_t = test_df[plot_target_name].to_numpy(dtype=float)
                             phys_t = phys_fn_whole(X_t)
-                            term_t = [make_physics_fn(ts, plot_feature_names)(X_t) for ts, _, _ in good_terms]
+                            term_t = [make_physics_fn(ts, plot_all_names)(X_t) for ts, _, _ in good_terms]
                             # The combined equation exactly as built in "Build your
                             # own equation": same weights, scale and bias.
                             regs_t = ([phys_t] if used_physics_formula else []) + term_t
@@ -3485,7 +3531,8 @@ if "results_df" in st.session_state:
                                 "rows": (
                                     [("Physics only", _regression_stats(y_t, phys_t))]
                                     + [
-                                        (f"Physics + {row['term']}", _regression_stats(y_t, phys_t + tv))
+                                        (_single_term_label(row["term"]),
+                                         _regression_stats(y_t, combine_physics(phys_t, tv, used_combine_mode)))
                                         for tv, (_, _, row) in zip(term_t, good_terms)
                                     ]
                                     + [("Combined (fitted / custom) equation", _regression_stats(y_t, custom_t))]
@@ -3493,7 +3540,7 @@ if "results_df" in st.session_state:
                             }
                             # Every recorded final equation, scored on the test set.
                             fe_stats = [
-                                _safe_stats(y_t, eq, plot_feature_names, X_t)
+                                _safe_stats(y_t, eq, plot_all_names, X_t)
                                 for eq in final_equations_df["final_equation"]
                             ]
                             report_final_eqs = final_equations_df.copy()
@@ -3543,14 +3590,15 @@ if "results_df" in st.session_state:
                             })
 
                         # One standalone plot + data table per individual top
-                        # term, i.e. "physics + just this one term" on its own
+                        # term, i.e. physics with just this one term on its own
                         # (not combined with the others, unlike the fitted
                         # equation above) -- so a reader can see each term's
                         # contribution in isolation.
                         term_plots_info = []
                         for term_str, term_vals, row in good_terms:
                             sig = term_sigs[row.name]
-                            term_pred = phys_vals_whole + term_vals
+                            term_label = _single_term_label(row["term"])
+                            term_pred = combine_physics(phys_vals_whole, term_vals, used_combine_mode)
                             stats_t = _regression_stats(y_actual, term_pred)
 
                             fig_t, ax_t = plt.subplots(figsize=(4, 3.6))
@@ -3560,7 +3608,7 @@ if "results_df" in st.session_state:
                             ax_t.plot([lo_t, hi_t], [lo_t, hi_t], "k--", linewidth=1)
                             ax_t.set_xlabel(f"Actual {plot_target_name}", fontsize=9)
                             ax_t.set_ylabel("Predicted", fontsize=9)
-                            ax_t.set_title(f"Physics + {row['term']}\nR² = {stats_t['R2']:.3f}", fontsize=10)
+                            ax_t.set_title(f"{term_label}\nR² = {stats_t['R2']:.3f}", fontsize=10)
                             ax_t.tick_params(labelsize=8)
                             fig_t.tight_layout()
                             term_plot_b64 = _fig_to_base64(fig_t)
@@ -3568,12 +3616,13 @@ if "results_df" in st.session_state:
 
                             term_data_table = pd.DataFrame({
                                 f"Actual ({plot_target_name})": y_actual,
-                                f"Physics + {row['term']} prediction": term_pred,
+                                f"{term_label} prediction": term_pred,
                                 "Residual (prediction - actual)": term_pred - y_actual,
                             })
 
                             term_plots_info.append({
                                 "term": row["term"],
+                                "label": term_label,
                                 "description": describe_term(sig),
                                 "stats": stats_t,
                                 "plot_b64": term_plot_b64,
@@ -3603,6 +3652,7 @@ if "results_df" in st.session_state:
                             target_name=plot_target_name,
                             dataset_label=used_dataset_label,
                             feature_names=plot_feature_names,
+                            physics_only=plot_physics_only,
                             hyperparams=used_hyperparams,
                             presence=presence,
                             gate_label=f"{gate_label} ≥ {min_trainval_r2:.2f}",

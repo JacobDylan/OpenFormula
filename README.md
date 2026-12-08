@@ -67,13 +67,15 @@ or just run `./run_app.sh` (Linux/macOS) / double-click `run_app.bat`
 
 Then in the browser:
 
-1. **Dataset** — upload your own `.csv`/`.xlsx` file, or pick one of the
+1. **Dataset** — upload your own `.csv`/`.xlsx` file, or pick the
    built-in synthetic demo dataset to try it out immediately (see below). If your
    rows come from several source studies, turn on **study-aware runs** and
    pick the study-ID column (see [Study-aware mode](#study-aware-mode)).
 2. **Response & feature variables** — pick the target column and the
    candidate feature columns. Non-numeric columns are flagged and you'll
-   be prompted to one-hot encode or drop them.
+   be prompted to one-hot encode or drop them. A column you leave out of the
+   features can still be used in the physics formula (step 3); it will never
+   appear in a learned term.
 3. **Physical knowledge (optional)** — pick a built-in known formula from
    the dropdown (each shown with its equation and purpose inline), or type
    your own, referencing the feature columns directly, e.g.
@@ -123,7 +125,8 @@ python parse_terms.py --in results/sweep_results.csv \
 
 `run_sweep.py --help` lists every knob (equation complexity, tournament
 size, `--elites`, Hall-of-Fame size, validation fraction, `--group-col`
-for study-aware splits, etc). Results are appended to the CSV after every
+for study-aware splits, etc). Columns left out of `--features` can still be
+used in `--physics` without ever appearing in a learned term. Results are appended to the CSV after every
 run, so an interrupted sweep loses nothing (use `--fresh` or a new `--out`
 file when the column set changes between versions).
 

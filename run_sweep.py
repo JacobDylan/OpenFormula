@@ -24,7 +24,9 @@ import csv
 import os
 import time
 
-from gep_core import load_dataset, run_single, sanitize_feature_names
+from gep_core import (
+    load_dataset, physics_only_columns, run_single, sanitize_feature_names, sanitize_identifier,
+)
 
 DEFAULT_SEEDS = [10, 28, 50, 75, 95, 104, 105, 118, 187, 188]
 DEFAULT_PTRAINS = [0.05, 0.10, 0.15, 0.25, 0.50, 0.75]
@@ -66,7 +68,8 @@ def parse_str_list(s):
 def sweep(
     df, feature_names, target_name, seeds, ptrains,
     physics_formula=None, combine_mode="add", generations=750, pop_size=100, head_length=2,
-    n_genes=2, tournsize=5, champs=3, n_elites=3, val_frac_of_pool=0.15, group_col=None, verbose=False,
+    n_genes=2, tournsize=5, champs=3, n_elites=3, val_frac_of_pool=0.15, group_col=None,
+    physics_only=None, verbose=False,
 ):
     """Generator yielding one dict per completed (seed, ptrain) run:
     {done, total, seed, ptrain, dt, records}. The caller is responsible for
@@ -80,7 +83,10 @@ def sweep(
 
     `group_col`, if given, switches every run to the study-aware split (see
     gep_core.split_data_by_study): each seed picks whole training studies,
-    every other study validates, and there is no test set."""
+    every other study validates, and there is no test set.
+
+    `physics_only` lists columns the physics formula uses that GEP must not
+    (see gep_core.run_single)."""
     total = len(seeds) * len(ptrains)
     done = 0
     for ptrain in ptrains:
@@ -92,7 +98,8 @@ def sweep(
                 combine_mode=combine_mode,
                 generations=generations, pop_size=pop_size, head_length=head_length,
                 n_genes=n_genes, tournsize=tournsize, champs=champs, n_elites=n_elites,
-                val_frac_of_pool=val_frac_of_pool, group_col=group_col, verbose=verbose,
+                val_frac_of_pool=val_frac_of_pool, group_col=group_col,
+                physics_only=physics_only, verbose=verbose,
             )
             done += 1
             dt = time.time() - t0
@@ -104,9 +111,10 @@ def main():
     ap.add_argument("--data", default="synthetic_beam_shear.xlsx", help="path to source dataset (.csv or .xlsx)")
     ap.add_argument("--target", default=None, help="target column name (default: last column)")
     ap.add_argument("--features", type=parse_str_list, default=None,
-                     help="comma-separated feature column names (default: every column except --target)")
+                     help="comma-separated feature column names GEP may use in learned terms (default: every "
+                          "column except --target). Columns left out can still be used in --physics")
     ap.add_argument("--physics", default=None,
-                     help="optional physics formula referencing feature columns, "
+                     help="optional physics formula referencing any dataset column except --target, "
                           "e.g. \"0.17*sqrt(fc)*bw*d/1000\" (default: none, GEP fits the target directly)")
     ap.add_argument("--combine-mode", choices=["add", "mult"], default="add",
                      help="how physics and GEP's discovered term are combined: 'add' (physics + GEP(X), "
@@ -140,14 +148,19 @@ def main():
     # GEP/sympy symbol names must be valid, non-keyword Python identifiers;
     # real spreadsheet headers (e.g. "a/d") often aren't, so sanitize.
     name_map = sanitize_feature_names(feature_names_raw)
+    # Columns left out of --features get safe names too, so --physics can use them.
+    used_names = set(name_map.values()) | {target_name, args.group_col}
+    other_raw = [c for c in df.columns if c not in name_map and c not in (target_name, args.group_col)]
+    name_map.update({c: sanitize_identifier(c, used_names) for c in other_raw})
     if any(k != v for k, v in name_map.items()):
-        print("Renamed feature columns to valid identifiers for GEP:")
+        print("Renamed columns to valid identifiers:")
         for k, v in name_map.items():
             if k != v:
                 print(f"  {k!r} -> {v}")
         print("(use these safe names, not the original column headers, in --physics)")
     df = df.rename(columns=name_map)
     feature_names = [name_map[c] for c in feature_names_raw]
+    physics_only = physics_only_columns(args.physics, feature_names, [name_map[c] for c in other_raw])
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     write_header = args.fresh or not os.path.exists(args.out)
@@ -158,6 +171,8 @@ def main():
     print(f"target={target_name}")
     print(f"features={feature_names}")
     print(f"physics={args.physics!r}")
+    if physics_only:
+        print(f"physics-only columns (never in learned terms)={physics_only}")
     print(f"combine_mode={args.combine_mode!r}")
     print(f"seeds={args.seeds}")
     print(f"ptrains={args.ptrains}")
@@ -174,7 +189,8 @@ def main():
             physics_formula=args.physics, combine_mode=args.combine_mode, generations=args.generations,
             pop_size=args.pop_size, head_length=args.head_length,
             n_genes=args.n_genes, tournsize=args.tournsize, champs=args.champs, n_elites=args.elites,
-            val_frac_of_pool=args.val_frac, group_col=args.group_col, verbose=args.verbose,
+            val_frac_of_pool=args.val_frac, group_col=args.group_col,
+            physics_only=physics_only, verbose=args.verbose,
         ):
             for rec in progress["records"]:
                 writer.writerow(rec)
